@@ -1,6 +1,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -56,6 +57,13 @@ public:
         reload_interval_ticks_[0] = std::max(1, static_cast<int>(get_parameter("reload1_interval_ticks").as_int()));
         reload_interval_ticks_[1] = std::max(1, static_cast<int>(get_parameter("reload2_interval_ticks").as_int()));
         reload_interval_ticks_[2] = std::max(1, static_cast<int>(get_parameter("reload3_interval_ticks").as_int()));
+        if (has_parameter("servo_4_reload_hold_ticks"))
+            servo4_reload_hold_ticks_ =
+                std::max(1, static_cast<int>(get_parameter("servo_4_reload_hold_ticks").as_int()));
+        if (has_parameter("servo_4_reload_return_delay_ticks"))
+            servo4_reload_return_delay_ticks_ = std::max(
+                1,
+                static_cast<int>(get_parameter("servo_4_reload_return_delay_ticks").as_int()));
         yaw_velocity_limit_ = double_parameter("yaw_motor_velocity_limit");
         distance_velocity_limit_ = double_parameter("distance_motor_velocity_limit");
         trigger_adjust_sensitivity_ = double_parameter("trigger_adjust_sensitivity");
@@ -123,6 +131,8 @@ public:
             set_angles(safe_angles_);
             state_ = State::kSafe;
             reset_switches();
+            ticks_ = 0;
+            clear_reload_motion();
             return;
         }
         const auto left = *switch_left_;
@@ -132,6 +142,7 @@ public:
             state_ = State::kSafe;
             reset_switches();
             ticks_ = 0;
+            clear_reload_motion();
             set_angles(safe_angles_);
             last_fire_ = fire_button_.ready() && *fire_button_;
             last_reload_ = reload_button_.ready() && *reload_button_;
@@ -181,7 +192,8 @@ public:
             if (reload_count_ > 0) {
                 --reload_count_;
                 reload_stage_ = static_cast<int>(std::min<std::size_t>(reload_count_, 2));
-                apply_reload_angles(reload_angles_[reload_stage_]);
+                clear_reload_motion();
+                apply_reload_stage(reload_stage_);
                 ticks_ = 0;
                 state_ = State::kReady;
                 RCLCPP_INFO(get_logger(), "Right switch DOWN: rollback reload to stage %d", reload_stage_ + 1);
@@ -199,12 +211,7 @@ public:
                 state_ = State::kFiring;
                 set_angles(fire_angles_);
             } else if (reload_edge && left != rmcs_msgs::Switch::DOWN) {
-                state_ = State::kReloading;
-                reload_stage_ = static_cast<int>(std::min<std::size_t>(reload_count_, 2));
-                ++reload_count_;
-                ticks_ = reload_interval_ticks_[reload_stage_];
-                apply_reload_angles(reload_angles_[reload_stage_]);
-                RCLCPP_INFO(get_logger(), "RELOAD requested: right switch MIDDLE or reload button, stage=%d", reload_stage_ + 1);
+                start_reload();
             }
             break;
         case State::kFiring:
@@ -213,11 +220,13 @@ public:
             break;
         case State::kReloading:
             if (cancel) {
+                clear_reload_motion();
                 state_ = State::kReady;
                 set_angles(safe_angles_);
-            } else if (--ticks_ <= 0) {
-                apply_reload_angles(reload_return_angles_[reload_stage_]);
-                state_ = State::kReady;
+            } else {
+                update_reload_motion();
+                if (!servo4_holding_ && !servo4_settling_ && !reload23_active_)
+                    state_ = State::kReady;
             }
             break;
         }
@@ -251,14 +260,90 @@ private:
             angles[i] = last_servo_angles_[i].value_or(safe_angles_[i]);
         return angles;
     }
-    void apply_reload_angles(const std::array<double, 4>& targets) {
+    void set_angles_masked(const std::array<double, 4>& targets, std::uint8_t mask) {
         auto angles = current_angles();
-        angles[0] = targets[0];
-        angles[1] = targets[1];
-        angles[2] = targets[2];
-        if (reload_stage_ > 0)
-            angles[3] = targets[3];
+        for (std::size_t i = 0; i < angles.size(); ++i)
+            if (mask & (1U << i))
+                angles[i] = targets[i];
         set_angles(angles);
+    }
+    void clear_reload_motion() {
+        reload23_ticks_remaining_ = 0;
+        servo4_hold_ticks_remaining_ = 0;
+        servo4_return_delay_ticks_remaining_ = 0;
+        servo4_holding_ = false;
+        servo4_settling_ = false;
+        reload23_active_ = false;
+    }
+    void apply_reload_stage(std::size_t stage) {
+        set_angles_masked(reload_angles_[stage], stage == 0 ? 0x06 : 0x0e);
+    }
+    void start_reload() {
+        reload_stage_ = static_cast<int>(std::min<std::size_t>(reload_count_, 2));
+        ++reload_count_;
+        clear_reload_motion();
+        state_ = State::kReloading;
+        ticks_ = 0;
+
+        if (reload_stage_ == 0) {
+            apply_reload_stage(0);
+            reload23_ticks_remaining_ = reload_interval_ticks_[0];
+            reload23_active_ = true;
+            RCLCPP_INFO(
+                get_logger(),
+                "RELOAD requested: stage=1; servos 2/3 move immediately, hold=%d ticks",
+                reload23_ticks_remaining_);
+        } else {
+            set_angles_masked(reload_angles_[reload_stage_], 0x08);
+            servo4_holding_ = true;
+            servo4_hold_ticks_remaining_ = servo4_reload_hold_ticks_;
+            RCLCPP_INFO(
+                get_logger(),
+                "RELOAD requested: stage=%d; servo 4 moves immediately, hold=%d ticks",
+                reload_stage_ + 1, servo4_hold_ticks_remaining_);
+        }
+    }
+    void update_reload_motion() {
+        constexpr std::uint8_t servo23_mask = 0x06;
+        constexpr std::uint8_t servo4_mask = 0x08;
+
+        if (servo4_holding_) {
+            if (--servo4_hold_ticks_remaining_ > 0)
+                return;
+            set_angles_masked(reload_return_angles_[reload_stage_], servo4_mask);
+            servo4_holding_ = false;
+            servo4_settling_ = true;
+            servo4_return_delay_ticks_remaining_ = servo4_reload_return_delay_ticks_;
+            RCLCPP_INFO(
+                get_logger(),
+                "RELOAD stage=%d: servo 4 returned; delay=%d ticks before servos 2/3",
+                reload_stage_ + 1, servo4_return_delay_ticks_remaining_);
+            return;
+        }
+
+        if (servo4_settling_) {
+            if (--servo4_return_delay_ticks_remaining_ > 0)
+                return;
+            servo4_settling_ = false;
+            set_angles_masked(reload_angles_[reload_stage_], servo23_mask);
+            reload23_ticks_remaining_ = reload_interval_ticks_[reload_stage_];
+            reload23_active_ = true;
+            RCLCPP_INFO(
+                get_logger(),
+                "RELOAD stage=%d: servos 2/3 started, hold=%d ticks",
+                reload_stage_ + 1, reload23_ticks_remaining_);
+            return;
+        }
+
+        if (reload23_active_) {
+            if (--reload23_ticks_remaining_ > 0)
+                return;
+            set_angles_masked(reload_return_angles_[reload_stage_], servo23_mask);
+            reload23_active_ = false;
+            RCLCPP_INFO(
+                get_logger(), "RELOAD stage=%d: servos 2/3 returned",
+                reload_stage_ + 1);
+        }
     }
     enum class State { kSafe, kReady, kFiring, kReloading };
     std::array<double, 4> read_angles(const char* name, std::array<double, 4> fallback) {
@@ -344,7 +429,15 @@ private:
     std::array<std::array<double, 4>, 3> reload_return_angles_{};
     std::array<double, 4> pre_fire_angles_{}, contact_angles_{}, fire_return_angles_{};
     std::array<double, 4> fire_angles_{90.0, 90.0, 90.0, 90.0};
-    std::array<int, 3> reload_interval_ticks_{2000, 2000, 2000};
+    std::array<int, 3> reload_interval_ticks_{2500, 2500, 2500};
+    int servo4_reload_hold_ticks_ = 1000;
+    int servo4_reload_return_delay_ticks_ = 1000;
+    int reload23_ticks_remaining_ = 0;
+    int servo4_hold_ticks_remaining_ = 0;
+    int servo4_return_delay_ticks_remaining_ = 0;
+    bool servo4_holding_ = false;
+    bool servo4_settling_ = false;
+    bool reload23_active_ = false;
     int ticks_ = 0;
     int reload_stage_ = 0;
     std::size_t reload_count_ = 0;

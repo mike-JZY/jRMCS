@@ -40,17 +40,17 @@ dart_launcher_controller:
     # PWM1 三档角度为安装标定前的初始值。
     # 双开关向下或遥控掉线回 safe；两开关离开下档后解锁。
     # 右开关中档/装填键启动装填，下档回退；发射键执行 fire 后回 fire_return。
-    pre_fire_angles: [110.0, 90.0, 90.0, 90.0]
-    contact_angles: [120.0, 90.0, 90.0, 90.0]
-    fire_angles: [90.0, 90.0, 90.0, 90.0]
-    safe_angles: [90.0, 90.0, 0.0, 0.0]
-    fire_return_angles: [90.0, 90.0, 90.0, 0.0]
-    reload1_angles: [90.0, 180.0, 90.0, 90.0]
-    reload2_angles: [90.0, 180.0, 90.0, 90.0]
-    reload3_angles: [90.0, 180.0, 90.0, 90.0]
-    reload1_return_angles: [90.0, 90.0, 180.0, 0.0]
-    reload2_return_angles: [90.0, 90.0, 180.0, 0.0]
-    reload3_return_angles: [90.0, 90.0, 180.0, 0.0]
+    pre_fire_angles: [110.0, 110.0, 0.0, 0.0]
+    contact_angles: [120.0, 110.0, 0.0, 0.0]
+    fire_angles: [90.0, 110.0, 0.0, 0.0] 
+    safe_angles: [90.0, 110.0, 0.0, 0.0]
+    fire_return_angles: [90.0, 110.0, 0.0, 0.0]
+    reload1_angles: [90.0, 10.0, 100.0, 60.0]
+    reload2_angles: [90.0, 10.0, 100.0, 60.0]
+    reload3_angles: [90.0, 10.0, 100.0, 60.0]
+    reload1_return_angles: [90.0, 110.0, 0.0, 0.0]
+    reload2_return_angles: [90.0, 110.0, 0.0, 0.0]
+    reload3_return_angles: [90.0, 110.0, 0.0, 0.0]
     left_motor_position_min: -10000.0      # 左扳机负方向行程（按实际机构标定）
     left_motor_position_max: 10000.0      # 左扳机正方向行程
     right_motor_position_min: -10000.0     # 右扳机负方向行程；与左侧旋向相反，独立标定
@@ -65,9 +65,11 @@ dart_launcher_controller:
     # 左摇杆 Y 轴每 tick 调整两台 M3508 扳机间距目标（rad）；负值可反向。
     trigger_adjust_sensitivity: 0.01
     joystick_deadzone: 0.08
-    reload1_interval_ticks: 2000
-    reload2_interval_ticks: 2000
-    reload3_interval_ticks: 2000
+    reload1_interval_ticks: 2500
+    reload2_interval_ticks: 2500
+    reload3_interval_ticks: 2500
+    servo_4_reload_hold_ticks: 500
+    servo_4_reload_return_delay_ticks: 500
 # 速度内环输出限制单位 N*m；位置外环输出限制单位 rad/s。
 dart_trigger_left_velocity_pid:
   ros__parameters:
